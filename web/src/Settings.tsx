@@ -164,7 +164,7 @@ export function SettingsView({ onResetLayout }: { onResetLayout: () => void }) {
       </Section></div>
 
       {/* plan 54825b10 s4 (the owner, 2026-12-16: "make 5$ as first cost cap, also show me where to config this setting") */}
-      <div className="set-group" id="set-projects"><Section id="settings.projects" title="Projects and jobs" extra={<>2 settings<span className="guide">, saved on the bridge</span></>}>
+      <div className="set-group" id="set-projects"><Section id="settings.projects" title="Projects and jobs" extra={<>3 settings<span className="guide">, saved on the bridge</span></>}>
         <ProjectsAndJobs />
       </Section></div>
 

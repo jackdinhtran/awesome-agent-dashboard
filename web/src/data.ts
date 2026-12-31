@@ -864,7 +864,7 @@ export type UiApp = { name: string; kind: "url" | "file" | "build"; target: stri
 // builtIn: made by the bridge at start and locked (never renamed, deleted or the default)
 export type Project = { id: string; name: string; archivedAt?: string; builtIn?: boolean; apps?: UiApp[] };
 export const useProjects = () => useCollection<Project>("projects");
-export type ProjectSettings = { defaultProject?: string; costCap?: number; contextLimit?: number };
+export type ProjectSettings = { defaultProject?: string; costCap?: number; contextLimit?: number; kbSearch?: string };
 export function useProjectSettings(): ProjectSettings | null | undefined {
   const [got, setGot] = useState<ProjectSettings | null | undefined>(undefined);
   const active = useActive();

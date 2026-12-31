@@ -3,29 +3,30 @@
 // Saved on the bridge (settings/projects) through an owner command, so every browser and the phone see the same value.
 import { useEffect, useState } from "react";
 import { useCommand, useProjectSettings, useProjects, type Project, type ProjectSettings } from "./data";
+import { KbSearchRow, useKbSearchState, type KbSearchState } from "./KbSearch";
 import { useBridges } from "./runTarget";
 import { COST_CAP, capOf, defaultOf, inUse, sendProjects, usd2, type ProjectOp } from "./projectData";
 
 export function ProjectsAndJobs() {
-  const projects = useProjects(), settings = useProjectSettings();
+  const projects = useProjects(), settings = useProjectSettings(), kb = useKbSearchState();
   const bridges = useBridges();
   const [sent, setSent] = useState<{ id: string; what: string } | null>(null);
   const [error, setError] = useState("");
   const cmd = useCommand(sent?.id ?? "");
   const host = (bridges.find((b) => b.online) ?? bridges[0])?.name ?? "";
-  const press = (op: ProjectOp, on: { project?: string; value?: number }, words: string) => {
+  const press = (op: ProjectOp, on: { project?: string; value?: number | string }, words: string) => {
     if (!host) return setError("No bridge is on: the setting cannot be saved now.");
     setError("");
     sendProjects(host, op, on, words).then((id) => setSent({ id, what: words }), (e) => setError(String((e as { code?: string }).code ?? e)));
   };
   if (!projects || settings === undefined) return <p className="muted small" aria-busy="true">Loading projects</p>;
   const refused = cmd?.status === "failed" ? `${sent?.what}: refused. ${cmd.error ?? ""}` : "";
-  return <ProjectsAndJobsBody projects={projects} settings={settings} press={press} error={error || refused} />;
+  return <ProjectsAndJobsBody projects={projects} settings={settings} kb={kb} press={press} error={error || refused} />;
 }
 
 // The drawn rows, from plain values (tests/projectCards.test.ts)
-export function ProjectsAndJobsBody({ projects, settings, press, error }: {
-  projects: Project[]; settings: ProjectSettings | null; press: (op: ProjectOp, on: { project?: string; value?: number }, words: string) => void; error?: string;
+export function ProjectsAndJobsBody({ projects, settings, kb, press, error }: {
+  projects: Project[]; settings: ProjectSettings | null; kb?: KbSearchState | null; press: (op: ProjectOp, on: { project?: string; value?: number | string }, words: string) => void; error?: string;
 }) {
   const saved = Number(settings?.costCap) > 0 ? Number(settings?.costCap) : COST_CAP;
   const [cap, setCap] = useState(saved.toFixed(2));
@@ -54,6 +55,7 @@ export function ProjectsAndJobsBody({ projects, settings, press, error }: {
           {next == null && <span className="bad small" role="alert">The cost cap is more than $0 and at most $1000.</span>}
         </div>
       </div>
+      <KbSearchRow chosen={settings?.kbSearch} state={kb} projects={projects} onPick={(value, name) => press("set_kb_search", { value }, `Set the knowledge base search to ${name}`)} />
       {error && <p className="bad small" role="alert" data-refused>{error}</p>}
       <p className="small muted guide">Saved on the bridge, so every browser and the phone see the same value. Projects themselves are made, renamed and deleted on the Projects tab.</p>
     </div>

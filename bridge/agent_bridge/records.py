@@ -125,12 +125,12 @@ def vec_text(text: str, words_: str = "") -> str:
 # decoding), so a vector another process wrote (a session's record_add) is seen at the next read. Vectors are kept as
 # arrays of doubles (the same numbers as the stored lists). A store with no stamps (another box's data API, a test
 # fake) is read as before.
-_VECS: dict[str, dict[str, tuple[tuple[float, int], "array", "array | None"]]] = {}
+_VECS: dict[str, dict[str, tuple[tuple[float, int], "array", "array | None", "array | None"]]] = {}
 _VECS_LOCK = threading.Lock()
 
 
 def cached_vecs(store) -> dict[str, tuple] | None:
-    """{record id: (v, w or None)} from memory, brought up to date first; None for a store that cannot be stamped."""
+    """{record id: (v, w or None, n or None)} from memory, brought up to date first; None for a store that cannot be stamped."""
     if not hasattr(store, "stamps") or not hasattr(store, "some"):
         return None
     with _VECS_LOCK:
@@ -144,10 +144,10 @@ def cached_vecs(store) -> dict[str, tuple] | None:
             for i in moved:
                 d = docs.get(i) or {}
                 if d.get("v"):
-                    kept[i] = (now[i], array("d", d["v"]), array("d", d["w"]) if d.get("w") else None)
+                    kept[i] = (now[i], array("d", d["v"]), *(array("d", d[k]) if d.get(k) else None for k in ("w", "n")))
                 else:
                     kept.pop(i, None)
-        return {i: (v, w) for i, (_, v, w) in kept.items()}
+        return {i: (v, w, n) for i, (_, v, w, n) in kept.items()}
 
 
 class Refused(ValueError):
@@ -197,12 +197,29 @@ class Records:
         owner's words + text (w) where the record has one, else v."""
         kept = cached_vecs(self.store)
         if kept is not None:
-            return {i: (w if search and w is not None else v) for i, (v, w) in kept.items()}
+            return {i: (w if search and w is not None else v) for i, (v, w, _) in kept.items()}
         return {d["__id"]:(d.get("w") if search and d.get("w") else d["v"]) for d in self._every("recordVecs", order="hash") if d.get("v")}
 
-    def search(self, about: str, type_: str = "", k: int = 10, status: str = "", only: list[dict] | None = None) -> dict:
+    def plain_vecs(self, rows: list[dict]) -> dict[str, list[float]]:
+        """The vector of the owner's words + text of each row, never the question it answers (kbsearch.py; the owner,
+        2026-12-31: the question stays out of the vector there). A record with a question and no such vector yet is read
+        by its text alone (v)."""
+        kept = cached_vecs(self.store)
+        if kept is None:
+            kept = {d["__id"]: (d["v"], d.get("w"), d.get("n")) for d in self._every("recordVecs", order="hash") if d.get("v")}
+        out = {}
+        for r in rows:
+            if r["id"] in kept:
+                v, w, n = kept[r["id"]]
+                got = n if r.get("ask") else w
+                out[r["id"]] = v if got is None else got
+        return out
+
+    def search(self, about: str, type_: str = "", k: int = 10, status: str = "", only: list[dict] | None = None,
+               words_only: bool = False) -> dict:
         """Records ranked by meaning (cosine of the embedded text) and by words (the share of the query's words the
-        record holds), fused by reciprocal rank, as localsearch.py ranks sessions. {"how", "results": [...]}."""
+        record holds), fused by reciprocal rank, as localsearch.py ranks sessions. {"how", "results": [...]}.
+        words_only: Ollama did not answer a moment ago, so it is not asked again."""
         rows = only if only is not None else self.all(type_)
         if status:
             rows = [r for r in rows if r.get("status") == status]
@@ -212,6 +229,8 @@ class Records:
         qw = words(about) or {about.lower()}
         how, sims = "meaning+words", {}
         try:
+            if words_only:
+                raise OSError("Ollama did not answer")
             q = self.embed([about[:2000]], "query")[0]
             vecs = self._vecs(search=True)
             sims = {r["id"]: dot(q, vecs[r["id"]]) for r in rows if r["id"] in vecs}
@@ -251,17 +270,21 @@ class Records:
         """ask: the record's question (asks.py); its title and text are embedded with the owner's words."""
         from .asks import vec_words
         try:
-            self.store.put_many({f"recordVecs/{rid}": self._vec_docs([{"text": text, "words": vec_words({"words": words_, "ask": ask})}])[0]}, log=False)
+            self.store.put_many({f"recordVecs/{rid}": self._vec_docs([{"text": text, "words": vec_words({"words": words_, "ask": ask}), "own": words_ if ask else ""}])[0]}, log=False)
         except OSError:
             pass  # embedded later by reindex(); search falls back to words for it
 
     def _vec_docs(self, part: list[dict]) -> list[dict]:
         """The stored vectors of records: v and hash of the text; w and whash of the owner's words + text, only for a
-        record that has words."""
+        record that has words. own: the owner's words alone, on a record whose words here hold its question too; n and
+        nhash of own + text then (plain_vecs)."""
         vs = self.embed([r["text"] for r in part], "document")
         has = [i for i, r in enumerate(part) if (r.get("words") or "").strip()]
         ws = dict(zip(has, self.embed([vec_text(part[i]["text"], part[i]["words"]) for i in has], "document"))) if has else {}
+        own = [i for i, r in enumerate(part) if (r.get("own") or "").strip()]
+        ns = dict(zip(own, self.embed([vec_text(part[i]["text"], part[i]["own"]) for i in own], "document"))) if own else {}
         return [{"v": v, "hash": key_of(r["text"]),
+                 **({"n": ns[i], "nhash": key_of(vec_text(r["text"], r["own"]))} if i in ns else {}),
                  **({"w": ws[i], "whash": key_of(vec_text(r["text"], r["words"]))} if i in ws else {})}
                 for i, (r, v) in enumerate(zip(part, vs))]
 
@@ -402,10 +425,11 @@ class Records:
 
     def reindex(self) -> int:
         """Embeds every record whose vector is missing or older than its text. Returns how many."""
-        have = {d["__id"]: (d.get("hash"), d.get("whash")) for d in self._every("recordVecs", order="hash")}
+        have = {d["__id"]: (d.get("hash"), d.get("whash"), d.get("nhash")) for d in self._every("recordVecs", order="hash")}
         from .asks import vec_words
-        want = lambda r: (key_of(r["text"]), key_of(vec_text(r["text"], r["words"])) if (r.get("words") or "").strip() else None)
-        todo = [r for r in ({**x, "words": vec_words(x)} for x in self.all()) if have.get(r["id"]) != want(r)]
+        said = lambda r, k: key_of(vec_text(r["text"], r[k])) if (r.get(k) or "").strip() else None
+        want = lambda r: (key_of(r["text"]), said(r, "words"), said(r, "own"))
+        todo = [r for r in ({**x, "words": vec_words(x), "own": x.get("words") if x.get("ask") else ""} for x in self.all()) if have.get(r["id"]) != want(r)]
         for i in range(0, len(todo), 32):
             part = todo[i:i + 32]
             self.store.put_many({f"recordVecs/{r['id']}": d for r, d in zip(part, self._vec_docs(part))}, log=False)
@@ -414,21 +438,33 @@ class Records:
     # -- KB first: the gate on every run ----------------------------------------------------------------------------
     def gate_for_run(self, text: str, plan: str = "", step: str = "", cite: str = "In your step_update reply, cite each id") -> dict:
         """The records a run gets before it starts: every record that applies to its plan step, then the strongest
-        matches of its message (cosine >= MATCH, at most GIVE in all). {"ids", "how", "block"}; no ids, no block."""
+        matches of its message (at most GIVE in all). {"ids", "how", "block"}; no ids, no block. A match: cosine >=
+        MATCH, or the line of the search the owner chose in Settings (kbsearch.py)."""
+        from . import kbsearch
         from .projects import default_project, of_plan, of_record
         scope = of_plan(self.store, plan) if plan else (self.project or default_project(self.store))
         rows = [r for r in self.all() if r.get("status") not in ("duplicate", "superseded") and of_record(r) == scope]
         mine = [r for r in rows if plan and r.get("plan") == plan]
         own = [r for r in mine if step and r.get("step") == step]  # the step's own records: all of them, first
         loose = {r["id"] for r in mine if not r.get("step")}       # the plan's records with no step
-        got = self.search(query_of(text), k=len(rows), only=rows)
+        about, choice = query_of(text), kbsearch.chosen(self.store)
+        if choice == kbsearch.ORIGINAL:
+            got = self.search(about, k=len(rows), only=rows)
+        else:
+            try:
+                got = kbsearch.search(self, about, rows)
+            except OSError:
+                got = self.search(about, k=len(rows), only=rows, words_only=True)
+        kbsearch.note_used(self.store, scope, choice, got["how"])
         if len(loose) > PLAN_GIVE:                                  # the ones closest to this message
             loose = set([r["id"] for r in got["results"] if r["id"] in loose][:PLAN_GIVE])
         pinned = own + [r for r in mine if r["id"] in loose]
         taken = {r["id"] for r in pinned}
         rest = [r for r in got["results"] if r["id"] not in taken and not (plan and r.get("plan") == plan and not r.get("step"))][:GIVE * 3]
         strong = [r for r in rest if r.get("meaning") is not None and r["meaning"] >= MATCH]
-        if got["how"] == WORDS_ONLY:
+        if "cut" in got:
+            strong = [r for r in rest if r["score"] >= got["cut"]]
+        elif got["how"] == WORDS_ONLY:
             strong = [r for r in rest if r.get("wordShare", 0) >= 0.5]
         # the important records of the project come first, whatever the message is about, and take none of the GIVE
         # places (the owner, 2026-12-24: "A. A real mark: shown first in every run and on the Knowledge page")

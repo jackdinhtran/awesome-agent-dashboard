@@ -449,6 +449,28 @@ Needs: Python 3.11 or newer, Node.js 20 or newer, and Claude Code signed in with
   the risky `.env` keys on the page (`WORK_ROOTS`, `SITE_ORIGINS`, `OWNER_EMAIL`): edit those in `.env` by hand.
 - One bridge runs per machine: stop the normal bridge before starting local mode. Both use the same local database.
 
+## Knowledge base search: first-time setup
+
+Each message gets the knowledge base records that match it. Settings, group "Projects and jobs", "Knowledge base
+search" picks how they are found, for every project. A change counts from the next message.
+
+| Choice | How it finds records | Needs | Memory while in use |
+|---|---|---|---|
+| Original: nomic, fixed cut-off 0.73 | by meaning, one fixed line for every question | Ollama | about 0.4 GB |
+| nomic + BM25, scored per question | by meaning and exact words; gives the records that stand out for each question | Ollama | about 0.4 GB |
+
+1. Install [Ollama](https://ollama.com/download) once. Start it if it does not start by itself: `ollama serve`.
+2. Open Settings and choose a search. If the model (`nomic-embed-text`, 274 MB) is not on this machine, the bridge
+   downloads it and Settings shows how far it is. If you keep the search already chosen, press "Download it".
+3. When the choice says "ready", nothing more is needed. The model stays on this machine: later starts download nothing.
+
+- Without Ollama, or while the model downloads, the dashboard still works: records are found by words only.
+- The search you choose is always the one used. Scoring per question finds little or nothing in a project with under
+  about 100 records: Settings names those projects, and Original finds more there.
+- Scoring per question was measured on short questions (at most 23 words), where it finds more of the right records
+  than Original. For long messages it finds few: Original finds more there.
+- Settings also shows the search used last.
+
 ## The local database
 
 The bridge keeps all agent data (runs, sessions, plans, inbox) in one SQLite file on its own machine

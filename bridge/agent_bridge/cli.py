@@ -460,6 +460,7 @@ def main(argv: list[str] | None = None) -> None:
         wake = Wake(store, runs.wants)  # a new command ends the wait between two rounds (wake.py)
         runs.calm = Calm()  # the retry after a lost inbox server waits for a calm box (calm.py)
     stats_state: dict = {}
+    kb_state: dict = {}
     while True:
         try:
             if time.time() >= next_sync:
@@ -497,6 +498,9 @@ def main(argv: list[str] | None = None) -> None:
                     from .projects import publish_stats
 
                     publish_stats(store, stats_state)
+                    from .kbsearch import publish as publish_kb  # Settings: the state beside the knowledge base search
+
+                    publish_kb(store, kb_state)
             if registry is not None and time.time() >= next_minute:
                 next_minute = time.time() + 60
                 try:  # this box in the registry: on start, then every 15 minutes

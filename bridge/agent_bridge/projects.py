@@ -5,7 +5,7 @@ thêm trang quản lý project, tạo sẵn project kai default"; 2026-12-16 edg
 KB records follow to new project"; out of scope "Only KB content", so every old record moves into kai).
 
 - projects/<id>: {id, name, createdAt, updatedAt}
-- settings/projects: {defaultProject, costCap}: the default project and the cost cap of a big job (the owner,
+- settings/projects: {defaultProject, costCap, kbSearch}: the default project and the cost cap of a big job (the owner,
   2026-12-16: "make 5$ as first cost cap, also show me where to config this setting"); the page's Settings group
   "Projects and jobs" writes it through an owner command.
 - plans/<id>.project and records/<id>.project: the project each belongs to.
@@ -36,7 +36,7 @@ KAI = "kai"
 SETTINGS = "settings/projects"
 COST_CAP = 5.0
 OPS = ("create", "rename", "set_default", "delete", "move_plan", "set_cost_cap", "move_session", "add_app", "remove_app",
-       "archive", "unarchive")
+       "archive", "unarchive", "set_kb_search")
 HALL = "ui-ux-hall"
 BUILT_IN = {HALL: "UI/UX Hall"}  # id: name; made by ensure(), locked
 APP_KINDS = ("url", "file", "build")  # how an app opens: a web address, a page file, a build (no measure of it yet)
@@ -412,6 +412,11 @@ def owner(store, op: str, project: str = "", name: str = "", plan: str = "", val
         move_session(store, session, project)
         publish_now(store)  # the page shows the move at once, not at the next count
         return f"session {session[:8]} moved to {project or 'no project'}"
+    if op == "set_kb_search":
+        from . import kbsearch
+        said = kbsearch.choose(store, value)
+        kbsearch.set_up(store)  # the model is downloaded the first time
+        return f"knowledge base search is {said}"
     set_cost_cap(store, value)
     return f"cost cap is ${cost_cap(store):.2f}"
 
