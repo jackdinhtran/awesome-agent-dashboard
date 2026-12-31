@@ -458,17 +458,37 @@ search" picks how they are found, for every project. A change counts from the ne
 |---|---|---|---|
 | Original: nomic, fixed cut-off 0.73 | by meaning, one fixed line for every question | Ollama | about 0.4 GB |
 | nomic + BM25, scored per question | by meaning and exact words; gives the records that stand out for each question | Ollama | about 0.4 GB |
+| uibk + BM25, scored per question | a larger model that compares word by word, plus exact words; English only | nothing to install by hand; 2.1 GB of disk | about 1.3 GB |
+
+For the two nomic choices:
 
 1. Install [Ollama](https://ollama.com/download) once. Start it if it does not start by itself: `ollama serve`.
 2. Open Settings and choose a search. If the model (`nomic-embed-text`, 274 MB) is not on this machine, the bridge
    downloads it and Settings shows how far it is. If you keep the search already chosen, press "Download it".
 3. When the choice says "ready", nothing more is needed. The model stays on this machine: later starts download nothing.
 
-- Without Ollama, or while the model downloads, the dashboard still works: records are found by words only.
+For uibk + BM25, choose it in Settings; the bridge does the rest, and Settings shows how far it is:
+
+1. The first time, it installs the model and its own Python (4 GB of free disk needed, 2.1 GB stay) in
+   `~/.cache/awesome-agent-dashboard/uibk`. `AAD_UIBK_DIR` moves it. Every copy of the dashboard on this machine shares it.
+2. The model reads every record once, about half a second each. A new record is read when it is saved.
+3. After that the bridge starts and stops the model itself. It is stopped when you choose another search or the bridge
+   ends, and its memory is freed after 30 minutes without a message. The next message then waits for it to
+   start: about 4 seconds with few records, up to 20 with 1,500. A prompt typed in a terminal waits at most 8 seconds,
+   then goes on with words only.
+
+- If the install fails, Settings says why and offers "Try again"; what was downloaded is kept.
+- To remove it: choose another search, then delete that folder.
+- It needs local mode (the database on this machine). It does not use Ollama; the check for duplicate records still does.
+
+For every choice:
+
+- While the chosen search's model is off, or still being downloaded, the dashboard still works: records are found by words only.
 - The search you choose is always the one used. Scoring per question finds little or nothing in a project with under
   about 100 records: Settings names those projects, and Original finds more there.
-- Scoring per question was measured on short questions (at most 23 words), where it finds more of the right records
-  than Original. For long messages it finds few: Original finds more there.
+- Scoring per question was measured on short questions (at most 23 words), where both choices find more of the right
+  records than Original, uibk the most. In a small test with long messages (60), nomic + BM25 found few (2 right), uibk 14
+  and Original 12.
 - Settings also shows the search used last.
 
 ## The local database

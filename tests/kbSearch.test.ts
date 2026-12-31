@@ -30,11 +30,26 @@ describe("Settings, Knowledge base search", () => {
     expect(draw("nomic", { ollama: "no model", error: "The download failed: no network" })).toContain("The download failed: no network");
     expect(stateOf("nomic-bm25", { ollama: "downloading", percent: 40 }).words).toBe("downloading the model, 40%");
     expect(stateOf("nomic", null).words).toBe("not checked yet");
-    expect(stateOf("uibk-bm25", ready).ok).toBe(false);
+  });
+  it("says how far uibk is, and offers another try only when it is chosen and failed", () => {
+    const at = (uibk: KbSearchState["uibk"]) => stateOf("uibk-bm25", { ...ready, uibk });
+    expect(at(undefined).words).toBe("not checked yet");
+    expect(at({ state: "not installed" }).words).toContain("once");
+    expect(at({ state: "installing", step: "the model", percent: 40 }).words).toContain("downloading the model, 40%");
+    expect(at({ state: "reading", step: "240 records", percent: 10 }).words).toContain("reading 240 records for the first time, 10%");
+    expect(at({ state: "ready" })).toEqual({ ok: true, words: "ready" });
+    const failed: KbSearchState = { ...ready, uibk: { state: "failed", error: "no network" } };
+    expect(draw("uibk-bm25", failed)).toContain("no network");
+    expect(draw("uibk-bm25", failed)).toContain("Try again");
+    expect(draw("nomic", failed)).not.toContain("Try again");
+    expect(draw("uibk-bm25", ready)).not.toContain("disabled");
+    expect(draw("uibk-bm25", { ...ready, ollama: "off" })).not.toContain("ollama serve");
   });
   it("says the search used last", () => {
     expect(lastLine({ last: { project: "kai", choice: "nomic-bm25", how: "meaning+words", at: "" } }, projects)).toBe("Used last: Original, in project kai");
     expect(lastLine({ last: { project: "big", choice: "nomic-bm25", how: "nomic + BM25", at: "" } }, projects)).toBe("Used last: nomic + BM25, in project Big");
+    expect(lastLine({ last: { project: "big", choice: "uibk-bm25", how: "uibk + BM25", at: "" } }, projects)).toBe("Used last: uibk + BM25, in project Big");
+    expect(lastLine({ last: { project: "big", choice: "uibk-bm25", how: "words only (uibk did not answer)", at: "" } }, projects)).toBe("Used last: words only, uibk did not answer, in project Big");
     expect(lastLine(null, projects)).toBe("");
   });
 });

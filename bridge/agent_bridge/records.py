@@ -54,6 +54,7 @@ IMPORTANT_GIVE = 20  # at most this many important records open a run's block (t
 IMPORTANT_HEAD = ("IMPORTANT knowledge of this project (the owner marked it; it always applies; read the whole record with "
                   "record_query(id=...) before you touch what it names; no cite needed):")
 WORDS_ONLY = "words only (Ollama did not answer)"
+UIBK_OFF = "words only (uibk did not answer)"
 PAGE = 500  # the data API's most per read (dataapi.py MAX_LIMIT)
 
 
@@ -167,6 +168,7 @@ class Records:
         # in the bridge and the inbox server; None: no note, as in tests); last: what the last add did when it made
         # no new record
         self.notify, self.last = None, ""
+        self.uibk_wait = 30.0  # seconds a message waits for uibk; the terminal hook waits less (kb_hook)
 
     # -- reading ----------------------------------------------------------------------------------------------------
     def get(self, rid: str) -> dict | None:
@@ -216,10 +218,10 @@ class Records:
         return out
 
     def search(self, about: str, type_: str = "", k: int = 10, status: str = "", only: list[dict] | None = None,
-               words_only: bool = False) -> dict:
+               words_only: str = "") -> dict:
         """Records ranked by meaning (cosine of the embedded text) and by words (the share of the query's words the
         record holds), fused by reciprocal rank, as localsearch.py ranks sessions. {"how", "results": [...]}.
-        words_only: Ollama did not answer a moment ago, so it is not asked again."""
+        words_only: why the chosen search did not answer (kbsearch.py): then only words are used."""
         rows = only if only is not None else self.all(type_)
         if status:
             rows = [r for r in rows if r.get("status") == status]
@@ -230,12 +232,12 @@ class Records:
         how, sims = "meaning+words", {}
         try:
             if words_only:
-                raise OSError("Ollama did not answer")
+                raise OSError(words_only)
             q = self.embed([about[:2000]], "query")[0]
             vecs = self._vecs(search=True)
             sims = {r["id"]: dot(q, vecs[r["id"]]) for r in rows if r["id"] in vecs}
         except OSError:
-            how = WORDS_ONLY
+            how = words_only or WORDS_ONLY
         from .asks import read_text
         lex = {r["id"]: len(qw & words(r.get("text", "") + " " + r.get("words", "") + " " + read_text(r))) / len(qw) for r in rows}
         by_sem = {rid: i for i, rid in enumerate(sorted(sims, key=lambda x: -sims[x]))}
@@ -452,9 +454,9 @@ class Records:
             got = self.search(about, k=len(rows), only=rows)
         else:
             try:
-                got = kbsearch.search(self, about, rows)
+                got = kbsearch.search(self, about, rows, choice)
             except OSError:
-                got = self.search(about, k=len(rows), only=rows, words_only=True)
+                got = self.search(about, k=len(rows), only=rows, words_only=UIBK_OFF if choice == kbsearch.UIBK else WORDS_ONLY)
         kbsearch.note_used(self.store, scope, choice, got["how"])
         if len(loose) > PLAN_GIVE:                                  # the ones closest to this message
             loose = set([r["id"] for r in got["results"] if r["id"] in loose][:PLAN_GIVE])
@@ -464,7 +466,7 @@ class Records:
         strong = [r for r in rest if r.get("meaning") is not None and r["meaning"] >= MATCH]
         if "cut" in got:
             strong = [r for r in rest if r["score"] >= got["cut"]]
-        elif got["how"] == WORDS_ONLY:
+        elif got["how"] in (WORDS_ONLY, UIBK_OFF):
             strong = [r for r in rest if r.get("wordShare", 0) >= 0.5]
         # the important records of the project come first, whatever the message is about, and take none of the GIVE
         # places (the owner, 2026-12-24: "A. A real mark: shown first in every run and on the Knowledge page")
@@ -652,6 +654,7 @@ def kb_hook(stdin=None, stdout=None, embed_timeout: float = 8) -> None:
         from .store import open_store
 
         rec = Records(open_store(Config.load()), lambda t, k="document": ollama_embed(t, k, timeout=embed_timeout), by="kb-hook")
+        rec.uibk_wait = embed_timeout
         got = rec.gate_for_run(prompt, cite=KB_HOOK_CITE)
         block = got["block"]
         _given_write(sid, got["ids"])  # the Stop hook checks the reply cites them (kb_stop)

@@ -30,6 +30,14 @@ def full(store, texts=TOPICS, embed=fake_embed):
     return rec
 
 
+class NoModel:
+    def __init__(self, store):
+        pass
+
+    def round(self, on, texts):
+        pass
+
+
 def last(store):
     return (store.get(kbsearch.STATE) or {}).get("last") or {}
 
@@ -38,8 +46,6 @@ def test_the_original_is_the_first_choice_and_a_wrong_one_is_refused(store):
     assert kbsearch.chosen(store) == kbsearch.ORIGINAL
     with pytest.raises(ValueError, match="no knowledge base search"):
         kbsearch.choose(store, "today")
-    with pytest.raises(ValueError, match="not installed"):
-        kbsearch.choose(store, kbsearch.UIBK)
     assert kbsearch.chosen(store) == kbsearch.ORIGINAL
 
 
@@ -128,7 +134,7 @@ def test_a_failed_download_says_so_and_can_be_tried_again(store, lines):
 def test_the_page_is_told_only_what_changed(store):
     full(store, TOPICS[:6])
     state, fill = {}, lambda s: None
-    look = lambda at, up: kbsearch.publish(store, state, clock=lambda: at, on=lambda: up, fill=fill)
+    look = lambda at, up: kbsearch.publish(store, state, clock=lambda: at, on=lambda: up, fill=fill, model=NoModel)
     assert look(100, "ready")
     got = store.get(kbsearch.STATE)
     assert got["ollama"] == "ready" and got["records"] == {"kai": 6} and got["few"] == kbsearch.FEW_RECORDS
@@ -141,7 +147,7 @@ def test_the_page_is_told_only_what_changed(store):
 def test_missing_vectors_are_made_when_ollama_gets_ready_and_after_a_choice(store):
     full(store, TOPICS[:2])
     state, made = {}, threading.Semaphore(0)
-    look = lambda at, up: kbsearch.publish(store, state, clock=lambda: at, on=lambda: up, fill=lambda s: made.release())
+    look = lambda at, up: kbsearch.publish(store, state, clock=lambda: at, on=lambda: up, fill=lambda s: made.release(), model=NoModel)
     look(100, "no model")
     assert not made.acquire(timeout=0.2)
     look(200, "ready")

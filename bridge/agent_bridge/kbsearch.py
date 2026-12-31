@@ -3,7 +3,7 @@ every project; saved in settings/projects.kbSearch, so the bridge and the termin
 
   nomic        the original: places by meaning and by words, then a fixed cut-off on the meaning (records.py MATCH)
   nomic-bm25   nomic's meaning, scored per question, plus BM25
-  uibk-bm25    the uibk model, scored per question, plus BM25 (not in this version: the page shows it as not installed)
+  uibk-bm25    the uibk model (uibk.py), which compares word by word, scored per question, plus BM25
 
 The chosen search is always the one used. Only when its model does not answer are records found by words alone, as before,
 and the run and Settings say so.
@@ -12,7 +12,7 @@ Scored per question: a raw cosine does not mean the same for every question, so 
 meaning is how far it stands above the average record of the same question, in standard deviations; one cut-off then fits.
 
 Measured 2026-12-30 on 10,121 questions not used to choose the values, over 1,531 records: 35.8% right against 22.7%,
-with no more wrong records per question.
+with no more wrong records per question; uibk-bm25 41.5%.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 ORIGINAL, NOMIC, UIBK = "nomic", "nomic-bm25", "uibk-bm25"
 CHOICES = (ORIGINAL, NOMIC, UIBK)
@@ -40,7 +41,8 @@ FEW_RECORDS = 100
 # BM25 alone put 500 of 1,531 records over CUT. A longer message's BM25 is scaled down to this many words
 WORDS = 23
 QUERY_CHARS = 2000  # as records.py search
-NAME = {ORIGINAL: "meaning+words", NOMIC: "nomic + BM25"}
+RECORD_CHARS = 1500  # as records.py ollama_embed
+NAME = {ORIGINAL: "meaning+words", NOMIC: "nomic + BM25", UIBK: "uibk + BM25"}
 
 
 def chosen(store) -> str:
@@ -52,8 +54,9 @@ def choose(store, value) -> str:
     """The owner's choice from Settings."""
     if value not in CHOICES:
         raise ValueError(f"no knowledge base search {value!r}; the choices are {', '.join(CHOICES)}")
-    if value == UIBK:
-        raise ValueError("uibk is not installed on this machine.")
+    from .store import is_local
+    if value == UIBK and not is_local(store):
+        raise ValueError("uibk needs the database on this machine (local mode).")
     store.put_many({SETTINGS: {**(store.get(SETTINGS) or {}), "kbSearch": value, "updatedAt": _now()}})
     return value
 
@@ -93,21 +96,49 @@ def above(scores: dict[str, float]) -> dict[str, float]:
     return {i: (x - mean) / sd for i, x in scores.items()} if sd > 1e-9 else {i: 0.0 for i in scores}
 
 
-def search(rec, about: str, rows: list[dict]) -> dict:
-    """What Records.search gives, with "score" on each row and "cut": a row at or over it matches. OSError when Ollama
-    does not answer."""
-    from .records import dot
+def text_of(r: dict) -> str:
+    """What a model reads of a record: the owner's words and the text, as plain_vecs; never the question it answers."""
+    from .records import vec_text
+    return vec_text(r.get("text") or "", r.get("words") or "")[:RECORD_CHARS]
 
+
+def _nomic(rec, about: str, rows: list[dict]) -> dict[str, float]:
+    from .records import dot
+    q = rec.embed([about], "query")[0]
+    return {i: dot(q, v) for i, v in rec.plain_vecs(rows).items()}
+
+
+def _uibk(rec, about: str, rows: list[dict]) -> dict[str, float]:
+    from . import uibk
+    got = uibk.score(data_of(rec.store), about, [text_of(r) for r in rows], rec.uibk_wait)
+    return {r["id"]: w + UIBK_WHOLE * t for r, w, t in zip(rows, got["word"], got["whole"])}
+
+
+def data_of(store) -> Path:
+    """The bridge's data folder: where the local database is."""
+    from .config import data_dir
+    path = getattr(store, "path", None)
+    return Path(path).parent if path else data_dir()
+
+
+# choice: (what gives a record's meaning, a and half of the word part, the cut-off)
+SCORED = {NOMIC: (_nomic, A, HALF, CUT), UIBK: (_uibk, 23.0, 260.0, 6.0502)}
+UIBK_WHOLE = 0.4  # the weight of uibk's whole-text part
+
+
+def search(rec, about: str, rows: list[dict], choice: str = NOMIC) -> dict:
+    """What Records.search gives, with "score" on each row and "cut": a row at or over it matches. OSError when the
+    choice's model does not answer."""
+    meaning, a, half, cut = SCORED[choice]
     about = about[:QUERY_CHARS]
     if not rows or not about.strip():
-        return {"how": NAME[NOMIC], "cut": CUT, "results": []}
-    q = rec.embed([about], "query")[0]
-    sims = {i: dot(q, v) for i, v in rec.plain_vecs(rows).items()}
-    said = word_part(about, [r.get("text", "") + " " + (r.get("words") or "") for r in rows], A, HALF)
+        return {"how": NAME[choice], "cut": cut, "results": []}
+    sims = meaning(rec, about, rows)
+    said = word_part(about, [r.get("text", "") + " " + (r.get("words") or "") for r in rows], a, half)
     far = above(sims)
     score = {r["id"]: far.get(r["id"], 0.0) + w for r, w in zip(rows, said)}
     ranked = sorted(rows, key=lambda r: -score[r["id"]])
-    return {"how": NAME[NOMIC], "cut": CUT, "results": [
+    return {"how": NAME[choice], "cut": cut, "results": [
         {**r, "score": round(score[r["id"]], 4), "meaning": round(sims[r["id"]], 4) if r["id"] in sims else None} for r in ranked]}
 
 
@@ -178,16 +209,33 @@ def pull(store, lines=pull_lines) -> None:
 
 
 def set_up(store, state=ollama_state, pull=pull) -> None:
-    """After a choice in Settings: what it needs is downloaded the first time, beside the bridge's round."""
+    """After a choice in Settings: what it needs is downloaded the first time, beside the bridge's round. uibk is set up
+    by the bridge's next look (publish); a press after a failure tries again."""
+    if _MODEL is not None:
+        _MODEL.failed = ""
+    if chosen(store) == UIBK:
+        return  # it needs no Ollama
+
     def work():
         if state() == "no model":
             pull(store)
     threading.Thread(target=work, daemon=True).start()
 
 
-def publish(store, state: dict, every: float = 15.0, clock=time.time, on=ollama_state, fill=None) -> bool:
+_MODEL = None  # the bridge's uibk.Uibk, made at its first look; no other program has one
+
+
+def model_of(store):
+    global _MODEL
+    if _MODEL is None:
+        from .uibk import Uibk
+        _MODEL = Uibk(data_of(store), lambda now: _keep(store, {"uibk": now}))
+    return _MODEL
+
+
+def publish(store, state: dict, every: float = 5.0, clock=time.time, on=ollama_state, fill=None, model=model_of) -> bool:
     """Writes STATE when Ollama's state or a project's number of records changed, looked at once every `every` seconds.
-    state: the caller's dict, kept between rounds. Each time Ollama
+    state: the caller's dict, kept between rounds. The uibk model is started, fed and stopped from here. Each time Ollama
     gets ready, and after a new choice, the records that miss a vector get one beside the bridge's round: those saved
     while Ollama or its model was not there, and those of an older version."""
     if clock() - state.get("at", -every) < every or _PULL.locked():
@@ -197,17 +245,20 @@ def publish(store, state: dict, every: float = 15.0, clock=time.time, on=ollama_
     if seq != state.get("seq"):
         from .projects import of_record
         counts: dict[str, int] = {}
+        texts = []
         for r in store.find("records"):
             if r.get("status") not in ("duplicate", "superseded"):
                 counts[of_record(r)] = counts.get(of_record(r), 0) + 1
-        state.update(seq=seq, counts=counts)
+                texts.append(text_of(r))
+        state.update(seq=seq, counts=counts, texts=texts)
     up, choice = on(), chosen(store)
+    model(store).round(choice == UIBK, state["texts"])
     if up != "ready":
         state["filled"] = ""
     elif state.get("filled") != choice:
         state["filled"] = choice
         threading.Thread(target=fill or _fill, args=(store,), daemon=True).start()
-    body = {"ollama": up, "uibk": "not installed", "few": FEW_RECORDS, "records": state["counts"]}
+    body = {"ollama": up, "few": FEW_RECORDS, "records": state["counts"]}
     kept = store.get(STATE) or {}
     if all(kept.get(k) == v for k, v in body.items()):
         return False
